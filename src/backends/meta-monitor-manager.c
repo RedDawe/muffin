@@ -689,6 +689,10 @@ meta_monitor_manager_ensure_configured (MetaMonitorManager *manager)
     META_MONITORS_CONFIG_METHOD_TEMPORARY;
   MetaLogicalMonitorLayoutMode layout_mode =
     meta_monitor_manager_get_default_layout_mode (manager);
+  MetaMonitorsConfig *current_config;
+  MetaMonitorsConfig *previous_config;
+  g_autoptr (GList) existing_configs = NULL;
+  GList *l;
 
   use_stored_config = should_use_stored_config (manager);
   if (use_stored_config)
@@ -730,6 +734,60 @@ meta_monitor_manager_ensure_configured (MetaMonitorManager *manager)
         }
     }
 
+  /* Re-apply the current (live) config first, then the previous one, before
+   * falling back to a freshly created layout. This matches upstream mutter's
+   * ordering and keeps user-applied changes (e.g. a manually disabled
+   * monitor) across hotplug events that don't change the set of connected
+   * monitors, instead of falling through to create_suggested() which
+   * re-enables every output. */
+  current_config =
+    meta_monitor_config_manager_get_current (manager->config_manager);
+  previous_config =
+    meta_monitor_config_manager_get_previous (manager->config_manager);
+
+  if (current_config)
+    existing_configs = g_list_append (existing_configs, current_config);
+  if (previous_config)
+    existing_configs = g_list_append (existing_configs, previous_config);
+
+  for (l = existing_configs; l; l = l->next)
+    {
+      MetaMonitorsConfig *existing_config = l->data;
+      g_autoptr (MetaMonitorsConfig) potential_config = NULL;
+
+      g_set_object (&potential_config, existing_config);
+
+      if (potential_config->layout_mode != layout_mode)
+        {
+          g_autoptr (MetaMonitorsConfig) new_config = NULL;
+
+          new_config =
+            meta_monitor_config_manager_create_for_layout (manager->config_manager,
+                                                           potential_config,
+                                                           layout_mode);
+          if (new_config)
+            g_set_object (&potential_config, new_config);
+        }
+
+      if (meta_monitor_manager_is_config_complete (manager, potential_config))
+        {
+          if (!meta_monitor_manager_apply_monitors_config (manager,
+                                                           potential_config,
+                                                           method,
+                                                           &error))
+            {
+              g_warning ("Failed to use existing monitor configuration: %s",
+                         error->message);
+              g_clear_error (&error);
+            }
+          else
+            {
+              g_set_object (&config, potential_config);
+              goto done;
+            }
+        }
+    }
+
   config = meta_monitor_config_manager_create_suggested (manager->config_manager);
   if (config)
     {
@@ -747,41 +805,6 @@ meta_monitor_manager_ensure_configured (MetaMonitorManager *manager)
         {
           goto done;
         }
-    }
-
-  config = meta_monitor_config_manager_get_previous (manager->config_manager);
-  if (config)
-    {
-      config = g_object_ref (config);
-
-      if (config && config->layout_mode != layout_mode)
-        {
-          MetaMonitorsConfig *new_config =
-            meta_monitor_config_manager_create_for_layout (manager->config_manager,
-                                                           config,
-                                                           layout_mode);
-          g_object_unref (config);
-          config = new_config;
-        }
-
-      if (meta_monitor_manager_is_config_complete (manager, config))
-        {
-          if (!meta_monitor_manager_apply_monitors_config (manager,
-                                                           config,
-                                                           method,
-                                                           &error))
-            {
-              g_warning ("Failed to use suggested monitor configuration: %s",
-                         error->message);
-              g_clear_error (&error);
-            }
-          else
-            {
-              goto done;
-            }
-        }
-
-      g_clear_object (&config);
     }
 
   config = meta_monitor_config_manager_create_linear (manager->config_manager);

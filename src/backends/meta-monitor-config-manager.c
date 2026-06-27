@@ -1447,6 +1447,12 @@ void
 meta_monitor_config_manager_set_current (MetaMonitorConfigManager *config_manager,
                                          MetaMonitorsConfig       *config)
 {
+  /* Re-applying the already-current config (e.g. ensure_configured()
+   * re-applying it across a hotplug) must not push a duplicate of it
+   * onto the history queue. */
+  if (config_manager->current_config == config)
+    return;
+
   if (config_manager->current_config)
     {
       g_queue_push_head (&config_manager->config_history,
